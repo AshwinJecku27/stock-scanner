@@ -1,0 +1,164 @@
+// ─────────────────────────────────────────────────────────────
+// Daily 5 Stocks — Prisma schema (PostgreSQL)
+// Tables use snake_case names via @@map / @map so raw SQL stays readable.
+// ─────────────────────────────────────────────────────────────
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum RiskRating {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+enum PickStatus {
+  OPEN    // published, session in progress
+  CLOSED  // close job has recorded the exit
+  VOID    // no data (halted, delisted) — excluded from stats
+}
+
+enum ExitReason {
+  TARGET
+  STOP
+  CLOSE   // sold before the bell at the 15:55 ET price
+}
+
+/// One row per pick per trading day. Core spec columns first.
+model DailyPick {
+  id               String      @id @default(cuid())
+  date             DateTime    @db.Date
+  ticker           String
+  entryPrice       Float       @map("entry_price")       // planned entry (pre-market indication)
+  closePrice       Float?      @map("close_price")       // realised exit price
+  predictedReturn  Float       @map("predicted_return")  // decimal, e.g. 0.012 = +1.2%
+  actualReturn     Float?      @map("actual_return")     // decimal, filled by close job
+  confidenceScore  Float       @map("confidence_score")  // 0–100
+
+  // ── Extended fields ──
+  rank             Int
+  companyName      String      @map("company_name")
+  sector           String?
+  openPrice        Float?      @map("open_price")        // official opening print (actual fill)
+  targetPrice      Float       @map("target_price")
+  stopLoss         Float       @map("stop_loss")
+  riskRating       RiskRating  @map("risk_rating")
+  compositeScore   Float       @map("composite_score")   // 0–100 weighted score
+  factorScores     Json        @map("factor_scores")     // { technical, volume, news, options, market }
+  rawFactors       Json        @map("raw_factors")       // underlying indicator values
+  weightsUsed      Json        @map("weights_used")
+  reason           String
+  bullThesis       String      @map("bull_thesis")
+  keyRisk          String      @map("key_risk")
+  strategy         String
+  status           PickStatus  @default(OPEN)
+  exitReason       ExitReason? @map("exit_reason")
+  isSample         Boolean     @default(false) @map("is_sample") // seed/demo rows — never real track record
+  runId            String?     @map("run_id")
+  run              PickRun?    @relation(fields: [runId], references: [id], onDelete: SetNull)
+  createdAt        DateTime    @default(now()) @map("created_at")
+  updatedAt        DateTime    @updatedAt @map("updated_at")
+
+  paperTrades      PaperTrade[]
+
+  @@unique([date, ticker])
+  @@index([date])
+  @@index([ticker])
+  @@map("daily_picks")
+}
+
+/// Audit log of each screener run (useful for debugging data gaps).
+model PickRun {
+  id               String    @id @default(cuid())
+  date             DateTime  @db.Date
+  kind             String    // "generate" | "close" | "backtest"
+  startedAt        DateTime  @default(now()) @map("started_at")
+  finishedAt       DateTime? @map("finished_at")
+  universeSize     Int       @default(0) @map("universe_size")
+  candidatesScored Int       @default(0) @map("candidates_scored")
+  providersUsed    String[]  @map("providers_used")
+  warnings         String[]
+  error            String?
+  picks            DailyPick[]
+
+  @@index([date, kind])
+  @@map("pick_runs")
+}
+
+/// Factor weights. Exactly one row has active = true.
+/// Created by the default config, by the Settings page, or by the backtest optimizer.
+model FactorWeights {
+  id           String   @id @default(cuid())
+  technical    Float
+  volume       Float
+  news         Float
+  options      Float
+  market       Float
+  source       String   // "default" | "manual" | "optimizer"
+  active       Boolean  @default(false)
+  // optimizer diagnostics
+  trainSharpe  Float?   @map("train_sharpe")
+  testSharpe   Float?   @map("test_sharpe")
+  testWinRate  Float?   @map("test_win_rate")
+  notes        String?
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@index([active])
+  @@map("factor_weights")
+}
+
+/// Key/value app preferences (non-secret). API keys live in env vars only.
+model Setting {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("settings")
+}
+
+model WatchlistItem {
+  id        String   @id @default(cuid())
+  ticker    String   @unique
+  note      String?
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("watchlist")
+}
+
+/// Simulated trades against the daily picks.
+model PaperTrade {
+  id          String      @id @default(cuid())
+  pickId      String      @map("pick_id")
+  pick        DailyPick   @relation(fields: [pickId], references: [id], onDelete: Cascade)
+  ticker      String
+  date        DateTime    @db.Date
+  shares      Float
+  entryPrice  Float?      @map("entry_price")   // filled at the open by the close job
+  exitPrice   Float?      @map("exit_price")
+  pnl         Float?
+  status      PickStatus  @default(OPEN)
+  createdAt   DateTime    @default(now()) @map("created_at")
+
+  @@unique([pickId])
+  @@map("paper_trades")
+}
+
+/// Alert subscribers (email + web push).
+model Subscriber {
+  id           String   @id @default(cuid())
+  channel      String   // "email" | "push"
+  email        String?  @unique
+  pushEndpoint String?  @unique @map("push_endpoint")
+  pushKeys     Json?    @map("push_keys")
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@map("subscribers")
+}

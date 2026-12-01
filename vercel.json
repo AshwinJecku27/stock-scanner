@@ -1,0 +1,12 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "src/app/api/cron/**/route.ts": { "maxDuration": 300 }
+  },
+  "crons": [
+    { "path": "/api/cron/generate-picks", "schedule": "30 12 * * 1-5" },
+    { "path": "/api/cron/generate-picks", "schedule": "30 13 * * 1-5" },
+    { "path": "/api/cron/close-picks", "schedule": "10 20 * * 1-5" },
+    { "path": "/api/cron/close-picks", "schedule": "10 21 * * 1-5" }
+  ]
+}
